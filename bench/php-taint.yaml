@@ -29,4 +29,14 @@ rules:
               - pattern: call_user_func_array($F, $S)
               - pattern: include($S)
               - pattern: require($S)
+              - pattern: unserialize($S, ...)
+              - pattern: file_put_contents($F, $S, ...)
+              - pattern: array_map("assert", $S, ...)
+          - focus-metavariable: $S
+      # preg_replace with the /e modifier evaluates the replacement as code
+      - patterns:
+          - pattern: preg_replace($PATTERN, $S, ...)
+          - metavariable-regex:
+              metavariable: $PATTERN
+              regex: '.*[/|]e.*'
           - focus-metavariable: $S

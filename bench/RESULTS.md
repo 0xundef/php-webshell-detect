@@ -3,10 +3,13 @@
 This directory holds a small, deliberately minimal corpus used to compare **what
 taint mechanisms an engine supports**, not how accurate it is in the field.
 
-- 16 single-file fixtures: 12 positive (`01`–`12`) and 4 negative (`13`–`16`).
-- Each fixture isolates one mechanism: direct flows, interprocedural argument and
-  return flows, dynamic function names, object fields, arrays and `foreach`,
-  decoding chains, callback sinks, and benign constants to check false positives.
+- 28 single-file fixtures: 22 positive (`01`-`12`, `17`-`26`) and 6 negative
+  (`13`-`16`, `27`-`28`).
+- The first group (`01`-`16`) isolates basic mechanisms; the second group
+  (`17`-`28`) adds real-world webshell idioms and engine edge cases: local file
+  inclusion, deserialization, file writes, callback sinks, `/e` regex
+  evaluation, globals across functions, object aliasing, method returns,
+  recursion, and attacker-controlled callee names.
 - Detection is counted at **file level**: a fixture counts as detected when the
   engine reports at least one finding for it.
 
@@ -35,17 +38,30 @@ capability checklist, not as a benchmark score.
 | `14_benign_echo.php` | `echo htmlspecialchars($_GET)` (no sink) | no finding |
 | `15_benign_const_arg.php` | constant argument to a user function | no finding |
 | `16_benign_concat_const.php` | constant concatenation into a sink | no finding |
+| `17_include_lfi.php` | `include($_GET['page'] . ".php")` | detect |
+| `18_unserialize.php` | `unserialize($_COOKIE['profile'])` | detect |
+| `19_file_write.php` | `file_put_contents($path, $_POST['content'])` | detect |
+| `20_array_map_assert.php` | `array_map("assert", (array)$_REQUEST['op'])` | detect |
+| `21_preg_replace_e.php` | `preg_replace("/e", $_POST['code'], ...)` | detect |
+| `22_global_var.php` | `global $cmd` written outside a function that sinks it | detect |
+| `23_object_alias.php` | `$b = $a; $b->cmd = taint; system($a->cmd)` | detect |
+| `24_method_return.php` | `system($obj->pass($_POST['c']))` | detect |
+| `25_recursion.php` | sink after a recursive call with a tainted argument | detect |
+| `26_tainted_func_name.php` | attacker-controlled callee `$fn($_POST['arg'])` | detect |
+| `27_benign_include.php` | `include("config.php")` (constant path) | no finding |
+| `28_benign_dynamic_call.php` | `$fn = "strlen"; $fn("hello")` | no finding |
 
 ## Configuration
 
 - **webshell-detect**: default configuration (`k-callsite-2`), current branch.
 - **Semgrep**: Community Edition 1.186.0 with the generic taint rule in
   [`php-taint.yaml`](php-taint.yaml). Sources are `$_GET`, `$_POST`, `$_REQUEST`,
-  `$_COOKIE`, `$_SERVER`, `$_FILES` and `file_get_contents("php://input")`;
-  sinks are `system`, `exec`, `shell_exec`, `passthru`, `popen`, `proc_open`,
+  `$_COOKIE`, `$_SERVER`, `$_FILES` and `file_get_contents("php://input")`.
+  Sinks are `system`, `exec`, `shell_exec`, `passthru`, `popen`, `proc_open`,
   `eval`, `assert`, `create_function`, `call_user_func`, `call_user_func_array`,
-  `include` and `require`. The rule has no sanitizers, so both engines are
-  compared without sanitizer models.
+  `include`, `require`, `unserialize`, `file_put_contents`,
+  `array_map("assert", ...)` and `preg_replace` with the `/e` modifier. The rule
+  has no sanitizers, so both engines are compared without sanitizer models.
 
 ## Results (2026-12-07)
 
@@ -67,26 +83,47 @@ capability checklist, not as a benchmark score.
 | 14 | benign, no sink | ✅ none | ✅ none |
 | 15 | benign constant argument | ✅ none | ✅ none |
 | 16 | benign constant concatenation | ✅ none | ✅ none |
+| 17 | local file inclusion | ❌ | ✅ line 2 |
+| 18 | deserialization | ✅ `SourceSink` (high) | ✅ line 2 |
+| 19 | file write | ✅ `SourceSink` (high) | ✅ line 2 |
+| 20 | `array_map("assert", ...)` | ✅ `SourceSink` (high) | ✅ line 2 |
+| 21 | `preg_replace` `/e` | ✅ `RegEval` (high) | ✅ line 2 |
+| 22 | global across functions | ✅ `SourceSink` (high) | ❌ |
+| 23 | object aliasing | ✅ `SourceSink` (high) | ❌ |
+| 24 | method return | ✅ `SourceSink` (high) | ✅ line 8 |
+| 25 | recursion | ✅ `SourceSink` (high) | ❌ |
+| 26 | tainted callee name | ✅ `DynamicFun` (medium) | ❌ |
+| 27 | benign constant include | ✅ none | ✅ none |
+| 28 | benign dynamic call | ✅ none | ✅ none |
 
-| Engine | Detected (of 12) | False positives (of 4) |
+| Engine | Detected (of 22) | False positives (of 6) |
 | --- | ---: | ---: |
-| webshell-detect | **12** | **0** |
-| Semgrep CE + generic rule | 8 | 0 |
+| webshell-detect | **21** | **0** |
+| Semgrep CE + generic rule | 14 | 0 |
+| Semgrep CE + official `p/php` pack (reference) | 8 | 0 |
 
 ### Notes
 
-- The Semgrep misses are structural: its OSS taint analysis is intraprocedural
-  and does not do alias analysis, so interprocedural argument/return flows,
-  dynamic function names and object-field flows are out of reach. The official
-  `p/php` rule pack scores lower on this corpus (6/12) because it does not ship
-  `eval-use`/`exec-use` or a `call_user_func` sink.
-- The webshell-detect rows reflect the fixes on this branch: `foreach`, array
+- `17_include_lfi.php` is the only fixture where webshell-detect loses: its
+  `mock.php` declares no `include`/`require` sink, so the flow is not reported.
+  This is a mock-coverage gap, not an engine limitation.
+- Semgrep's misses (`02`-`05`, `22`, `23`, `25`, `26`) are structural: OSS taint
+  analysis is intraprocedural and does no alias analysis, so dynamic callees,
+  call-site/return flows, object aliasing, globals and recursion are out of
+  reach.
+- Semgrep still catches `24_method_return.php` because it propagates taint from
+  call arguments to the call result without analysing the callee body; that
+  heuristic cannot see `03`/`04`, where the sink lives inside the callee.
+- The reference rule was extended on 2026-12-07 with the new sink forms
+  (`unserialize`, `file_put_contents`, `array_map("assert")`, `preg_replace`
+  `/e`) so that fixtures `18`-`21` measure engine behaviour rather than rule
+  coverage.
+- Semgrep's official `p/php` pack scores lower because it ships fewer rules
+  (`eval-use`/`exec-use` are not in the pack) and no `call_user_func` sink.
+- The webshell-detect results include the fixes on this branch: `foreach`, array
   literals and object-held arrays are modelled, `sprintf` has a transfer mock,
-  and callback builtins are matched by exact name. Before those fixes the same
-  corpus scored 9/12.
-- Semgrep's `p/php` rules do model sanitizers (`escapeshellarg`,
-  `escapeshellcmd`) while this generic rule and webshell-detect's mocks do not;
-  a sanitizer-aware comparison needs a rule with `pattern-sanitizers`.
+  callback builtins are matched exactly, and recursion/global/method-return flows
+  work as shown.
 
 ## Reproduce
 
@@ -100,7 +137,7 @@ semgrep scan --config bench/php-taint.yaml --metrics off --json bench/php-taint/
 
 ## Caveats
 
-- 16 hand-written fixtures, file-level scoring, no line-level ground truth, no
+- 28 hand-written fixtures, file-level scoring, no line-level ground truth, no
   independent annotation.
 - The Semgrep side uses one small generic rule, not a tuned rule pack; the
   comparison reflects engines *as configured here*, not their ceilings.

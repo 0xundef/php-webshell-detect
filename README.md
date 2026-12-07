@@ -279,26 +279,29 @@ the mock file.
 
 # Evaluation
 
-`bench/` contains 16 minimal PHP taint probes (12 positive, 4 negative) that
-isolate individual mechanisms: direct flows, interprocedural arguments and
-returns, dynamic function names, object fields, arrays and `foreach`, decoding
-chains, callback sinks, and benign constants. Detection is counted at file
-level.
+`bench/` contains 28 minimal PHP taint probes (22 positive, 6 negative) that
+isolate individual mechanisms: direct and interprocedural flows, dynamic
+function and callee names, object fields and aliasing, arrays and `foreach`,
+decoding chains, callback sinks, file inclusion and writes, deserialization,
+`preg_replace` `/e`, globals across functions, recursion, and benign constants.
+Detection is counted at file level.
 
 Results on 2026-12-07, with webshell-detect's default configuration and Semgrep
 CE 1.186.0 running the generic taint rule in `bench/php-taint.yaml`:
 
-| Engine | Detected (of 12) | False positives (of 4) |
+| Engine | Detected (of 22) | False positives (of 6) |
 | --- | ---: | ---: |
-| webshell-detect | **12** | **0** |
-| Semgrep CE + generic taint rule | 8 | 0 |
+| webshell-detect | **21** | **0** |
+| Semgrep CE + generic taint rule | 14 | 0 |
 
-Semgrep misses fixtures `02`-`05` (dynamic function name, interprocedural
-argument, interprocedural return, object field): its OSS taint analysis is
-intraprocedural and does not perform alias analysis. Both engines agree on the
-other 12 fixtures. The official `p/php` rule pack scores lower on the same
-corpus (6/12) because it does not ship `eval-use`/`exec-use` or a
-`call_user_func` sink.
+Semgrep misses the structural cases: dynamic function names (`02`), argument and
+return flows through user functions (`03`, `04`), object fields and aliasing
+(`05`, `23`), globals across functions (`22`), recursion (`25`) and
+attacker-controlled callees (`26`), because its OSS taint analysis is
+intraprocedural and does not perform alias analysis. webshell-detect misses only
+the local file inclusion fixture (`17`), because no `include`/`require` sink is
+declared in its mock. The official `p/php` rule pack scores 8/22 on the same
+corpus because it ships fewer rules and no `call_user_func` sink.
 
 Run the probes with:
 
