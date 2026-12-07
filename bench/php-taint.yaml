@@ -1,0 +1,32 @@
+rules:
+  - id: php-taint-rce
+    languages: [php]
+    message: Attacker-controlled input reaches a dangerous sink
+    severity: ERROR
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $_GET
+          - pattern: $_POST
+          - pattern: $_REQUEST
+          - pattern: $_COOKIE
+          - pattern: $_SERVER
+          - pattern: $_FILES
+          - pattern: file_get_contents("php://input")
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: system($S, ...)
+              - pattern: exec($S, ...)
+              - pattern: shell_exec($S)
+              - pattern: passthru($S, ...)
+              - pattern: popen($S, ...)
+              - pattern: proc_open($S, ...)
+              - pattern: eval($S)
+              - pattern: assert($S, ...)
+              - pattern: create_function(..., $S)
+              - pattern: call_user_func($F, $S, ...)
+              - pattern: call_user_func_array($F, $S)
+              - pattern: include($S)
+              - pattern: require($S)
+          - focus-metavariable: $S

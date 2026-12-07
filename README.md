@@ -11,6 +11,7 @@
 - [Build and Usage](#build-and-usage)
 - [Configuration](#configuration)
 - [Known Limitations](#known-limitations)
+- [Evaluation](#evaluation)
 - [Strategy](#strategy)
    * [Taint Analyze](#taint-analyze)
    * [Flow Definition](#flow-definition)
@@ -275,6 +276,40 @@ the mock file.
   functions, nullsafe, named arguments) are not modelled and can lose taint.
 - `Confidence` is coarse: `high` for a direct source-to-sink or regex-eval hit,
   `medium` for obfuscation-only evidence, `none` when nothing was found.
+
+# Evaluation
+
+`bench/` contains 16 minimal PHP taint probes (12 positive, 4 negative) that
+isolate individual mechanisms: direct flows, interprocedural arguments and
+returns, dynamic function names, object fields, arrays and `foreach`, decoding
+chains, callback sinks, and benign constants. Detection is counted at file
+level.
+
+Results on 2026-12-07, with webshell-detect's default configuration and Semgrep
+CE 1.186.0 running the generic taint rule in `bench/php-taint.yaml`:
+
+| Engine | Detected (of 12) | False positives (of 4) |
+| --- | ---: | ---: |
+| webshell-detect | **12** | **0** |
+| Semgrep CE + generic taint rule | 8 | 0 |
+
+Semgrep misses fixtures `02`-`05` (dynamic function name, interprocedural
+argument, interprocedural return, object field): its OSS taint analysis is
+intraprocedural and does not perform alias analysis. Both engines agree on the
+other 12 fixtures. The official `p/php` rule pack scores lower on the same
+corpus (6/12) because it does not ship `eval-use`/`exec-use` or a
+`call_user_func` sink.
+
+Run the probes with:
+
+```bash
+make build
+./bench/run.sh          # also runs Semgrep when it is installed
+```
+
+Per-fixture table, method, and caveats: [`bench/RESULTS.md`](bench/RESULTS.md).
+The corpus is hand-written to probe mechanisms, is scored at file level, and is
+not a substitute for an independent benchmark.
 
 # Strategy
 Our detection strategy mainly involves two parts: enriching the mock with additional exploit points, including missed sinks and transfer functions, and comprehensive analysis determination.
