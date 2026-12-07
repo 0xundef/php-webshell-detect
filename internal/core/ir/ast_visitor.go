@@ -7,8 +7,24 @@ import (
 	"github.com/0xundef/php-webshell-detect/internal/core/ir/lang"
 	"github.com/0xundef/php-webshell-detect/internal/core/ir/stmt"
 	"strconv"
-	"strings"
 )
+
+// superglobalArrays is the set of PHP superglobals that carry user input.
+// Exact matching matters: a substring test against a comma-separated string
+// would also match "$_" or "$_GE" and silently mark them as taint sources.
+var superglobalArrays = map[string]struct{}{
+	"$_GET":     {},
+	"$_POST":    {},
+	"$_COOKIE":  {},
+	"$_REQUEST": {},
+}
+
+// isSuperglobalArray reports whether name is exactly one of PHP's input
+// superglobals.
+func isSuperglobalArray(name string) bool {
+	_, ok := superglobalArrays[name]
+	return ok
+}
 
 // AstVisitor the whole stage of the parser frontend, the output result is IR, it is not necessary to implement all the Vertex visit method
 type AstVisitor struct {
@@ -254,9 +270,25 @@ func (visitor *AstVisitor) StmtFor(n *ast.StmtFor) {
 }
 
 func (visitor *AstVisitor) StmtForeach(n *ast.StmtForeach) {
+	// `foreach ($arr as $v)` gives $v the elements of $arr. Model that as a
+	// load from the array (index is coarse: ArrayAccess uses a wildcard), so
+	// taint on the iterated array reaches the loop variable.
 	visitor.drive(n.Expr)
-	visitor.drive(n.Key)
-	visitor.drive(n.Var)
+	base, ok := visitor.Ctx.ret.(expr.Var)
+	if ok && base.Name != "" {
+		visitor.drive(n.Var)
+		if v, ok := visitor.Ctx.ret.(expr.Var); ok && v.Name != "" {
+			visitor.AddStmt(&stmt.LoadArrayStmt{
+				Lvalue:     v,
+				Rvalue:     expr.ArrayAccess{Base: base, Index: 0},
+				LineNumber: n.Position.StartLine,
+			})
+		}
+		visitor.drive(n.Key)
+	} else {
+		visitor.drive(n.Key)
+		visitor.drive(n.Var)
+	}
 	if stmt, ok := n.Stmt.(*ast.StmtStmtList); ok && n.ColonTkn != nil {
 		visitor.driveList(stmt.Stmts)
 	} else {
@@ -528,20 +560,50 @@ func (visitor *AstVisitor) StmtWhile(n *ast.StmtWhile) {
 }
 
 func (visitor *AstVisitor) ExprArray(n *ast.ExprArray) {
-	exprNew := expr.NewInstanceExpr{
-		Type0: lang.ClassType{
-			Name:  "Array",
-			Class: nil,
-		},
+	// An array literal becomes a heap object plus one store per element, so
+	// `$a = ['x' => $tainted]; system($a['x']);` propagates exactly like
+	// `$a = []; $a['x'] = $tainted;`.
+	arr := MakeTmpVar(n, &lang.ClassType{Name: "Array"})
+	visitor.AddStmt(&stmt.NewStmt{
+		Lvalue:     arr,
+		Rvalue:     &expr.NewInstanceExpr{Type0: lang.ClassType{Name: "Array"}},
+		LineNumber: n.Position.StartLine,
+	})
+	for _, item := range n.Items {
+		it, ok := item.(*ast.ExprArrayItem)
+		if !ok || it.Val == nil {
+			continue
+		}
+		visitor.drive1(it.Val, it, n)
+		v, ok := visitor.Ctx.ret.(expr.Var)
+		if !ok {
+			continue
+		}
+		visitor.AddStmt(&stmt.StoreArrayStmt{
+			Lvalue:     expr.ArrayAccess{Base: arr, Index: 0},
+			Rvalue:     v,
+			LineNumber: it.Val.GetPosition().StartLine,
+		})
 	}
-	visitor.Ctx.ret = exprNew
+	visitor.Ctx.ret = arr
 }
 
 func (visitor *AstVisitor) ExprArrayDimFetch(n *ast.ExprArrayDimFetch) {
-	var arrayName string
 	visitor.drive(n.Var)
-	if v, ok := visitor.Ctx.ret.(expr.Var); ok {
-		arrayName = v.Name
+	var arrayName string
+	switch t := visitor.Ctx.ret.(type) {
+	case expr.Var:
+		arrayName = t.Name
+	case expr.FieldAccess:
+		// `$obj->arr[...]`: load the field into a temp, then index the temp,
+		// so element stores/loads on object-held arrays are modelled.
+		tmp := MakeTmpVar(n.Var, nil)
+		visitor.AddStmt(&stmt.LoadFieldStmt{
+			Lvalue:     tmp,
+			Rvalue:     t,
+			LineNumber: n.Var.GetPosition().StartLine,
+		})
+		arrayName = tmp.Name
 	}
 	var pos int
 	switch v := visitor.Ctx.parent.(type) {
@@ -579,7 +641,7 @@ func (visitor *AstVisitor) ExprArrayDimFetch(n *ast.ExprArrayDimFetch) {
 		pos = -1
 	}
 	var global bool
-	if strings.Contains("$_GET,$_POST,$_COOKIE,$_REQUEST", arrayName) {
+	if isSuperglobalArray(arrayName) {
 		global = true
 	}
 	// lvalue

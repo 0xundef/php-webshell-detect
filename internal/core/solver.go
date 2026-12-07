@@ -232,8 +232,17 @@ func (s *Solver) processCallEdge(callEdge context.CallEdge) {
 	callee := csCallee.Method
 	//build arg point edge
 	ir := s.world.IRS[callee.GetSignature()]
+	if ir == nil {
+		return
+	}
+	params := ir.GetParams()
 	for i, fromArg := range invokeExpr.GetArgs() {
-		toParam := ir.GetParamAt(i)
+		// PHP lets callers pass extra arguments (and variadics); the mock IR has
+		// a fixed arity, so drop the extras instead of indexing out of range.
+		if i >= len(params) {
+			break
+		}
+		toParam := params[i]
 		from := s.CSM.GetCSVar(callerCtx, fromArg)
 		to := s.CSM.GetCSVar(calleeCtx, toParam)
 		s.AddPFGEdge(from, to, context.PARAMETER_PASSING)
@@ -330,6 +339,19 @@ func MockStaticInvoke(m *lang.PHPMethod, args []expr.Var) stmt.InvokeStmt {
 	}
 }
 
+// callbackBuiltins are builtins whose first argument is a callable name
+// (e.g. call_user_func("system", ...)).
+//
+// This must be an exact match. An earlier substring test against a
+// comma-separated string treated every short function name appearing in that
+// string ("f", "call", "map", "user", ...) as a callback dispatcher, which
+// made `f("ls")` resolve "ls" as a callback and dereference a nil method.
+var callbackBuiltins = map[string]struct{}{
+	"call_user_func": {},
+	"array_map":      {},
+	"ob_start":       {},
+}
+
 // OpcodeTransform transfer magic syntax to normal ir opcode
 func (s *Solver) OpcodeTransform(ir ir.IR) {
 	for _, s0 := range ir.GetStmts() {
@@ -337,7 +359,7 @@ func (s *Solver) OpcodeTransform(ir ir.IR) {
 		case *stmt.InvokeStmt:
 			if invoke, ok := stmt.Rvalue.(*expr.InvokeStaticExp); ok {
 				//callback function
-				if invoke.FunRef.Name != "" && strings.Contains("call_user_func,array_map,ob_start", invoke.FunRef.Name) {
+				if _, ok := callbackBuiltins[invoke.FunRef.Name]; ok {
 					if len(invoke.Args) == 0 {
 						continue
 					}
@@ -346,18 +368,24 @@ func (s *Solver) OpcodeTransform(ir ir.IR) {
 					switch t := callback.Type.(type) {
 					case *lang.ClassType:
 						m := s.world.Hierarchy.LookupMethod(t.Class, "__invoke")
-						//if m == nil {
-						//	return
-						//}
+						if m == nil {
+							continue
+						}
 						instanceInvoke := MockInstanceInvoke(m, callback, parms)
 						ir.AddStmt(&instanceInvoke)
 					case *lang.ScalarStringType:
-						callback := s.world.S.VM.GetConst(callback)
-						cbName := callback.(string)
+						cbConst := s.world.S.VM.GetConst(callback)
+						cbName, ok := cbConst.(string)
+						if !ok {
+							continue
+						}
 						cbName = common.TrimString(cbName)
 						method := s.world.Hierarchy.LookupMethod(s.world.MainMethod.DeclaringClass, cbName)
-						if method == nil && s.world.Debug {
-							common.Log().Infof("No method:%v", cbName)
+						if method == nil {
+							if s.world.Debug {
+								common.Log().Infof("No method:%v", cbName)
+							}
+							continue
 						}
 						if invoke.FunRef.Name == "ob_start" {
 							arg := expr.Var{

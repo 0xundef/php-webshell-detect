@@ -224,6 +224,9 @@ function dir(string $directory, resource $context = null): Director {
     $ret->path=$directory;
     return $ret;
 }
+function sprintf(string $format, string $v1 = null, string $v2 = null): string {
+    return $format.$v1.$v2;
+}
 function str_replace(string $search,string $replace,string $subject,int $count = null): string {
     return "replace".$subject;
 }
